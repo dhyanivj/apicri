@@ -1,4 +1,6 @@
-from fastapi import FastAPI, HTTPException
+from typing import Optional
+
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 import requests
 from bs4 import BeautifulSoup
@@ -37,23 +39,18 @@ def health_check():
     return {"status": "online", "endpoint": "/api/scores"}
 
 
-@app.get("/api/scores")
-def get_live_scores():
+def _load_matches():
+    """Return (source, updated_seconds_ago, matches) using cache with stale fallback."""
     now = time.time()
-    if cache["data"] and (now - cache["timestamp"] < CACHE_TTL):
-        return {
-            "source": "cache",
-            "updated_seconds_ago": round(now - cache["timestamp"], 1),
-            "matches": cache["data"],
-        }
+    if cache["data"] is not None and (now - cache["timestamp"] < CACHE_TTL):
+        return "cache", round(now - cache["timestamp"], 1), cache["data"]
 
     try:
         response = requests.get(RSS_URL, headers=HEADERS, timeout=10)
         response.raise_for_status()
     except requests.RequestException as e:
-        # Return stale cache if upstream fails
-        if cache["data"]:
-            return {"source": "stale_cache", "matches": cache["data"]}
+        if cache["data"] is not None:
+            return "stale_cache", None, cache["data"]
         raise HTTPException(status_code=502, detail=f"Upstream feed error: {str(e)}")
 
     soup = BeautifulSoup(response.content, "xml")
@@ -82,5 +79,38 @@ def get_live_scores():
 
     cache["data"] = matches
     cache["timestamp"] = now
+    return "live", None, matches
 
-    return {"source": "live", "count": len(matches), "matches": matches}
+
+@app.get("/api/scores")
+def get_live_scores(
+    team: Optional[str] = Query(default=None, description="Case-insensitive team name filter"),
+):
+    source, updated_seconds_ago, matches = _load_matches()
+
+    if team and team.strip():
+        needle = team.strip().lower()
+        matches = [
+            m for m in matches
+            if needle in (m["team_1"] or "").lower()
+            or needle in (m["team_2"] or "").lower()
+            or needle in (m["raw_title"] or "").lower()
+        ]
+
+    payload = {"source": source, "count": len(matches), "matches": matches}
+    if updated_seconds_ago is not None:
+        payload["updated_seconds_ago"] = updated_seconds_ago
+    return payload
+
+
+@app.get("/api/scores/{match_id}")
+def get_match_by_id(match_id: str):
+    source, updated_seconds_ago, matches = _load_matches()
+    match = next((m for m in matches if m["match_id"] == match_id), None)
+    if match is None:
+        raise HTTPException(status_code=404, detail=f"Match '{match_id}' not found")
+
+    payload = {"source": source, "match": match}
+    if updated_seconds_ago is not None:
+        payload["updated_seconds_ago"] = updated_seconds_ago
+    return payload
