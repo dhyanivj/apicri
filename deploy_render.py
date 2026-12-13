@@ -94,9 +94,12 @@ def deploy_to_render(repo_url: str, name: str, branch: str, region: str) -> None
             timeout=20,
         )
         resp.raise_for_status()
-        deploy = resp.json()
+        deploy = resp.json() if resp.text.strip() else {}
         url = existing.get("serviceDetails", {}).get("url")
-        print(f"Deploy triggered: id={deploy.get('id')} status={deploy.get('status')}")
+        if deploy:
+            print(f"Deploy triggered: id={deploy.get('id')} status={deploy.get('status')}")
+        else:
+            print(f"Deploy triggered (HTTP {resp.status_code})")
         if url:
             print(f"Service URL: {url}")
         return
